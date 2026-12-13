@@ -16,13 +16,11 @@ verandert is hoe en waar ze draait.
 app.py              de applicatie
 requirements.txt    de pakketten die ze nodig heeft
 templates/          de HTML van de webpagina
+Dockerfile          bouwt het image van de applicatie
+compose.yaml        start applicatie en database lokaal met Docker Compose
+k8s/                de Kubernetes-manifests (zie "Op Kubernetes zetten")
+oefening/           oefenbestanden uit de labo's (whoami), niet nodig voor de applicatie
 ```
-
-## Docker en Compose
-
-De Dockerfile bouwt een image van de applicatie.
-Het compose.yaml-bestand start de applicatie samen met PostgreSQL.
-De omgevingsvariabelen worden ingesteld via het .env-bestand.
 
 ---
 
@@ -97,59 +95,115 @@ Je hebt hem gemaakt vanaf het sjabloon, dus dit is jouw kopie. Werk erin, commit
 elke les, en push. Indienen doe je met de link naar een commit. Hoe dat precies
 gaat, staat in de opdrachtbundel op Toledo.
 
-## Applicatie starten
+## Op Kubernetes zetten
 
-Om de applicatie te starten, moet Docker Desktop geïnstalleerd zijn en draaien.
+De applicatie draait op een Kubernetes-cluster, samen met een PostgreSQL-database.
+De cluster haalt het image zelf op uit GitHub Container Registry, je hoeft dus
+niets te bouwen.
 
-### 1. Repository downloaden
+### Wat je nodig hebt
+
+- Een draaiende Kubernetes-cluster. Getest op Docker Desktop (kind, Kubernetes 1.36.1, één node).
+- `kubectl`, verbonden met die cluster. Controleer met `kubectl get nodes`: de node hoort op `Ready` te staan.
+- Git, om de repo te clonen.
+
+### Wat er in `k8s/` staat
+
+| Bestand | Wat het doet |
+|---|---|
+| `deployment.yaml` | Deployment `storingsmelder`: twee Pods met het image `ghcr.io/grizzez/storingsmelder:1.1` op poort 8000 |
+| `service.yaml` | Service `storingsmelder`: vast aanspreekpunt op poort 80, stuurt door naar poort 8000 van de Pods |
+| `db-deployment.yaml` | Deployment `db`: één Pod met `postgres:18` |
+| `db-service.yaml` | Service `db`: maakt de database bereikbaar op poort 5432 onder de naam `db` |
+
+De applicatie vindt haar database **op naam**. In `DATABASE_URL` staat als host
+`db`, de naam van de database-Service. Kubernetes vertaalt die naam via DNS naar
+de juiste Pod, ook als die Pod vervangen wordt en een nieuw IP-adres krijgt. Omdat
+er geen namespace in de manifests staat, werkt dat in elke namespace waarin je ze
+toepast.
+
+### Opzetten
 
 ```powershell
 git clone https://github.com/Grizzez/cloud-computing.git
 cd cloud-computing
+kubectl create namespace proef
+kubectl apply -f k8s/ -n proef
 ```
 
-### 2. `.env` aanmaken
-
-Maak een kopie van `.env.example`:
+Wacht tot alles draait:
 
 ```powershell
-Copy-Item .env.example .env
+kubectl rollout status deployment/storingsmelder -n proef
+kubectl get pods -n proef
 ```
 
-Open het `.env`-bestand en vul de gegevens in voor de PostgreSQL-database. Dit bestand wordt niet mee naar GitHub gepusht.
+Je hoort drie Pods op `Running` te zien: één `db` en twee `storingsmelder`.
 
-### 3. Applicatie starten
+Zie je bij `storingsmelder` een paar herstarts of even `CrashLoopBackOff`? Dat is
+normaal. De applicatie maakt bij het opstarten haar tabel aan en stopt als de
+database nog niet klaar is. Kubernetes start ze vanzelf opnieuw, en zodra
+PostgreSQL draait, blijft ze draaien. Wacht een halve minuut.
 
-Start de applicatie en de database met:
+### Controleren
+
+De Services zijn alleen binnen de cluster bereikbaar. Open daarom een tunnel naar
+je eigen computer. Dit commando blijft draaien, laat het venster open:
 
 ```powershell
-docker compose up -d --build
+kubectl port-forward service/storingsmelder 8000:80 -n proef
 ```
 
-### 4. Controleren
-
-Met dit commando kan je zien of beide containers draaien:
-
-```powershell
-docker compose ps
-```
-
-Ga daarna naar [http://localhost:8000](http://localhost:8000) om de applicatie te openen.
-
-Je kan ook controleren of alles werkt met:
+In een tweede PowerShell-venster:
 
 ```powershell
 curl.exe http://localhost:8000/health
 ```
 
-Als alles goed werkt, krijg je `status: ok` en zie je dat PostgreSQL gebruikt wordt.
+Je hoort dit te krijgen:
 
-### 5. Applicatie stoppen
-
-Om de applicatie te stoppen, gebruik je:
-
-```powershell
-docker compose down
+```
+{"opslag":"PostgreSQL","status":"ok"}
 ```
 
-De databasegegevens blijven bewaard in het volume. Gebruik dus niet `docker compose down -v` als je die gegevens wilt behouden.
+`PostgreSQL` betekent dat de applicatie echt met de database in de cluster
+praat. Open daarna [http://localhost:8000](http://localhost:8000) in je browser
+en meld een storing.
+
+### Opruimen
+
+```powershell
+kubectl delete namespace proef
+```
+
+Dat verwijdert de namespace en alles wat erin staat.
+
+### Goed om te weten
+
+- Het databasewachtwoord staat nog rechtstreeks in `db-deployment.yaml` en in
+  `DATABASE_URL` in `deployment.yaml`. Dat is voor deze opdracht toegestaan en
+  wordt in opdracht 3 naar een Kubernetes Secret verplaatst.
+- De database heeft nog geen permanente opslag. Wordt de `db`-Pod vervangen, dan
+  zijn de meldingen weg. Ook dat komt in opdracht 3.
+
+---
+
+## Lokaal met Docker Compose
+
+Wil je zonder cluster werken, dan kan dat nog met Docker Compose. Docker Desktop
+moet draaien.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Vul in `.env` de gegevens voor PostgreSQL in. Dit bestand gaat niet mee naar
+GitHub. Start daarna:
+
+```powershell
+docker compose up -d --build
+```
+
+De applicatie staat dan op [http://localhost:8000](http://localhost:8000).
+Stoppen doe je met `docker compose down`. De databasegegevens blijven bewaard in
+het volume, zolang je geen `docker compose down -v` gebruikt.

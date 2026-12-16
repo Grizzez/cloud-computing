@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  APP_TITEL: Enzo Storingsmelder (Kubernetes)
+  POSTGRES_DB: storingsmelder
+  POSTGRES_USER: storingsmelder
+  DB_HOST: db

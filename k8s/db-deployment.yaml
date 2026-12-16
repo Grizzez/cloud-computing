@@ -4,6 +4,8 @@ metadata:
   name: db
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: db
@@ -19,9 +21,24 @@ spec:
             - containerPort: 5432
           env:
             - name: POSTGRES_USER
-              value: storingsmelder
-            - name: POSTGRES_PASSWORD
-              value: testpassword
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: POSTGRES_USER
             - name: POSTGRES_DB
-              value: storingsmelder
-          # TODO: wachtwoord volgende week naar een Secret verplaatsen
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: POSTGRES_DB
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: POSTGRES_PASSWORD
+          volumeMounts:
+            - name: db-opslag
+              mountPath: /var/lib/postgresql
+      volumes:
+        - name: db-opslag
+          persistentVolumeClaim:
+            claimName: db-data

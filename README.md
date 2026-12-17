@@ -103,7 +103,7 @@ niets te bouwen.
 
 ### Wat je nodig hebt
 
-- Een draaiende Kubernetes-cluster. Getest op Docker Desktop (kind, Kubernetes 1.36.1, één node).
+- Een draaiende Kubernetes-cluster met een standaard StorageClass. Getest op Docker Desktop (kind, Kubernetes 1.36.1, één node). Controleer met `kubectl get storageclass`: daar hoort er een als `(default)` te staan.
 - `kubectl`, verbonden met die cluster. Controleer met `kubectl get nodes`: de node hoort op `Ready` te staan.
 - Git, om de repo te clonen.
 
@@ -111,39 +111,77 @@ niets te bouwen.
 
 | Bestand | Wat het doet |
 |---|---|
+| `configmap.yaml` | ConfigMap `app-config`: alle instellingen die niet geheim zijn (titel, databasenaam, gebruikersnaam, hostnaam van de database) |
+| `secret.example.yaml` | Voorbeeld van het Secret `db-secret`, met een lege waarde. Hieruit maak je `secret.yaml` |
+| `secret.yaml` | **Staat niet in deze repo.** Het echte Secret met het databasewachtwoord. Dit maak je zelf aan, zie hieronder |
 | `deployment.yaml` | Deployment `storingsmelder`: twee Pods met het image `ghcr.io/grizzez/storingsmelder:1.1` op poort 8000 |
 | `service.yaml` | Service `storingsmelder`: vast aanspreekpunt op poort 80, stuurt door naar poort 8000 van de Pods |
-| `db-deployment.yaml` | Deployment `db`: één Pod met `postgres:18` |
+| `db-deployment.yaml` | Deployment `db`: één Pod met `postgres:18`, met strategie `Recreate` |
 | `db-service.yaml` | Service `db`: maakt de database bereikbaar op poort 5432 onder de naam `db` |
+| `db-pvc.yaml` | PersistentVolumeClaim `db-data`: 1 GiB permanente opslag voor de database |
 
-De applicatie vindt haar database **op naam**. In `DATABASE_URL` staat als host
-`db`, de naam van de database-Service. Kubernetes vertaalt die naam via DNS naar
-de juiste Pod, ook als die Pod vervangen wordt en een nieuw IP-adres krijgt. Omdat
-er geen namespace in de manifests staat, werkt dat in elke namespace waarin je ze
-toepast.
+In de manifests staat geen enkel wachtwoord meer. De Deployments verwijzen alleen
+naar de ConfigMap en het Secret.
+
+De applicatie vindt haar database **op naam**. `DATABASE_URL` wordt in
+`deployment.yaml` opgebouwd uit losse stukken:
+
+```
+postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(DB_HOST):5432/$(POSTGRES_DB)
+```
+
+Gebruiker, databasenaam en host (`db`, de naam van de database-Service) komen uit
+de ConfigMap, alleen het wachtwoord komt uit het Secret. Zo staat elke waarde
+maar op één plaats. Er staat geen namespace in de manifests, dus alles werkt in
+elke namespace waarin je het toepast.
 
 ### Opzetten
+
+**1. Repo clonen**
 
 ```powershell
 git clone https://github.com/Grizzez/cloud-computing.git
 cd cloud-computing
+```
+
+**2. Het Secret aanmaken.** Dit moet je eerst doen, zonder dit bestand start de
+database niet.
+
+```powershell
+Copy-Item k8s/secret.example.yaml k8s/secret.yaml
+```
+
+Open `k8s/secret.yaml` en vul een wachtwoord in bij `POSTGRES_PASSWORD`, tussen
+de aanhalingstekens. Gebruik alleen letters en cijfers: tekens zoals `@`, `:` of
+`/` breken de `DATABASE_URL`. Dit bestand staat in `.gitignore` en gaat dus
+nooit naar GitHub.
+
+**3. Alles toepassen**
+
+```powershell
 kubectl create namespace proef
 kubectl apply -f k8s/ -n proef
 ```
 
-Wacht tot alles draait:
+`kubectl apply` past de bestanden in alfabetische volgorde toe. Daardoor wordt
+`secret.example.yaml` eerst toegepast en meteen daarna overschreven door jouw
+`secret.yaml`. Dat is de bedoeling.
+
+**4. Wachten tot alles draait**
 
 ```powershell
 kubectl rollout status deployment/storingsmelder -n proef
 kubectl get pods -n proef
+kubectl get pvc -n proef
 ```
 
-Je hoort drie Pods op `Running` te zien: één `db` en twee `storingsmelder`.
+Je hoort drie Pods op `Running` te zien (één `db`, twee `storingsmelder`) en de
+claim `db-data` op `Bound`.
 
-Zie je bij `storingsmelder` een paar herstarts of even `CrashLoopBackOff`? Dat is
-normaal. De applicatie maakt bij het opstarten haar tabel aan en stopt als de
-database nog niet klaar is. Kubernetes start ze vanzelf opnieuw, en zodra
-PostgreSQL draait, blijft ze draaien. Wacht een halve minuut.
+Zie je in het begin even `CrashLoopBackOff` of `CreateContainerConfigError`? Dat
+is normaal. De Deployments bestaan heel even voor de ConfigMap en het Secret, en
+de applicatie stopt als de database nog niet klaar is. Kubernetes start alles
+vanzelf opnieuw. Wacht een halve minuut.
 
 ### Controleren
 
@@ -166,9 +204,26 @@ Je hoort dit te krijgen:
 {"opslag":"PostgreSQL","status":"ok"}
 ```
 
-`PostgreSQL` betekent dat de applicatie echt met de database in de cluster
-praat. Open daarna [http://localhost:8000](http://localhost:8000) in je browser
-en meld een storing.
+Open daarna [http://localhost:8000](http://localhost:8000). Bovenaan staat de
+titel uit de ConfigMap, "Enzo Storingsmelder (Kubernetes)".
+
+### Opslag
+
+De database bewaart haar data op een PersistentVolumeClaim, gemount op
+`/var/lib/postgresql` (het pad dat Docker Hub aanraadt voor PostgreSQL 18).
+
+- Wordt de database-Pod vervangen, bijvoorbeeld met
+  `kubectl delete pod -l app=db -n proef`, dan blijven de meldingen bewaard.
+- `kubectl delete -f k8s/` verwijdert ook de claim, want `db-pvc.yaml` staat in
+  die map. De StorageClass van Docker Desktop heeft reclaim policy `Delete`, dus
+  dan is de data definitief weg.
+- De database-Deployment gebruikt strategie `Recreate`: de oude Pod stopt eerst,
+  daarna start de nieuwe. Zo draaien er nooit twee PostgreSQL-servers tegelijk
+  op dezelfde datamap.
+- PostgreSQL stelt het wachtwoord alleen in bij de eerste start. Verander je later
+  het wachtwoord in `secret.yaml`, dan moet je de claim verwijderen
+  (`kubectl delete pvc db-data`) en opnieuw beginnen, anders krijg je
+  `password authentication failed`.
 
 ### Opruimen
 
@@ -176,15 +231,7 @@ en meld een storing.
 kubectl delete namespace proef
 ```
 
-Dat verwijdert de namespace en alles wat erin staat.
-
-### Goed om te weten
-
-- Het databasewachtwoord staat nog rechtstreeks in `db-deployment.yaml` en in
-  `DATABASE_URL` in `deployment.yaml`. Dat is voor deze opdracht toegestaan en
-  wordt in opdracht 3 naar een Kubernetes Secret verplaatst.
-- De database heeft nog geen permanente opslag. Wordt de `db`-Pod vervangen, dan
-  zijn de meldingen weg. Ook dat komt in opdracht 3.
+Dat verwijdert de namespace en alles wat erin staat, ook de claim en de data.
 
 ---
 

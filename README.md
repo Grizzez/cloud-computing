@@ -20,6 +20,7 @@ Dockerfile          bouwt het image van de applicatie
 compose.yaml        start applicatie en database lokaal met Docker Compose
 k8s/                de Kubernetes-manifests (zie "Op Kubernetes zetten")
 oefening/           oefenbestanden uit de labo's (whoami), niet nodig voor de applicatie
+cluster/            Traefik installeren zonder helm op je eigen pc (zie "Traefik installeren")
 ```
 
 ---
@@ -105,6 +106,7 @@ niets te bouwen.
 
 - Een draaiende Kubernetes-cluster met een standaard StorageClass. Getest op Docker Desktop (kind, Kubernetes 1.36.1, één node). Controleer met `kubectl get storageclass`: daar hoort er een als `(default)` te staan.
 - `kubectl`, verbonden met die cluster. Controleer met `kubectl get nodes`: de node hoort op `Ready` te staan.
+- Traefik als Ingress controller. Zie hieronder hoe je die installeert.
 - Git, om de repo te clonen.
 
 ### Wat er in `k8s/` staat
@@ -119,6 +121,7 @@ niets te bouwen.
 | `db-deployment.yaml` | Deployment `db`: één Pod met `postgres:18`, met strategie `Recreate` |
 | `db-service.yaml` | Service `db`: maakt de database bereikbaar op poort 5432 onder de naam `db` |
 | `db-pvc.yaml` | PersistentVolumeClaim `db-data`: 1 GiB permanente opslag voor de database |
+| `ingress.yaml` | Ingress `storingsmelder`: maakt de applicatie bereikbaar op `storingen.localhost` via Traefik |
 
 In de manifests staat geen enkel wachtwoord meer. De Deployments verwijzen alleen
 naar de ConfigMap en het Secret.
@@ -134,6 +137,35 @@ Gebruiker, databasenaam en host (`db`, de naam van de database-Service) komen ui
 de ConfigMap, alleen het wachtwoord komt uit het Secret. Zo staat elke waarde
 maar op één plaats. Er staat geen namespace in de manifests, dus alles werkt in
 elke namespace waarin je het toepast.
+
+### Traefik installeren
+
+De applicatie is bereikbaar op **http://storingen.localhost**. Daarvoor moet er
+een Ingress controller draaien. Ik gebruik Traefik. Die hoort bij de cluster en
+niet bij de applicatie, daarom staat hij niet in `k8s/`. Je installeert hem één
+keer per cluster:
+
+```powershell
+helm repo add traefik https://traefik.github.io/charts
+helm repo update
+helm install traefik traefik/traefik --namespace traefik --create-namespace --wait
+```
+
+Controleer met `kubectl get ingressclass`. Daar hoort `traefik` te staan.
+
+Op mijn laptop blokkeert Windows (Smart App Control) `helm.exe`. Daarom heb ik
+Helm in de cluster zelf laten draaien, als een Job die dezelfde drie commando's
+uitvoert:
+
+```powershell
+kubectl apply -f cluster/traefik-installeren.yaml
+kubectl logs -n kube-system job/traefik-installeren -f
+kubectl delete -f cluster/traefik-installeren.yaml
+```
+
+Wacht tot de logs `STATUS: deployed` tonen voor je het laatste commando doet.
+Dat ruimt de Job en zijn rechten op, Traefik blijft staan. Werkt `helm` bij jou
+gewoon, gebruik dan de drie helm-commando's hierboven.
 
 ### Opzetten
 
@@ -185,17 +217,18 @@ vanzelf opnieuw. Wacht een halve minuut.
 
 ### Controleren
 
-De Services zijn alleen binnen de cluster bereikbaar. Open daarom een tunnel naar
-je eigen computer. Dit commando blijft draaien, laat het venster open:
+Open **http://storingen.localhost** in je browser. Bovenaan staat de titel uit de
+ConfigMap, "Enzo Storingsmelder (Kubernetes)". Een `port-forward` is niet meer
+nodig, het verkeer loopt via Traefik op poort 80.
+
+Krijg je vlak na het opstarten een `503`, dan draait de applicatie nog niet.
+Wacht een halve minuut en ververs.
+
+Met curl moet je de hostnaam zelf meegeven, want Windows en curl weten niet dat
+`.localhost` naar je eigen pc wijst. De browser weet dat wel:
 
 ```powershell
-kubectl port-forward service/storingsmelder 8000:80 -n proef
-```
-
-In een tweede PowerShell-venster:
-
-```powershell
-curl.exe http://localhost:8000/health
+curl.exe -H "Host: storingen.localhost" http://localhost/health
 ```
 
 Je hoort dit te krijgen:
@@ -203,9 +236,6 @@ Je hoort dit te krijgen:
 ```
 {"opslag":"PostgreSQL","status":"ok"}
 ```
-
-Open daarna [http://localhost:8000](http://localhost:8000). Bovenaan staat de
-titel uit de ConfigMap, "Enzo Storingsmelder (Kubernetes)".
 
 ### Opslag
 

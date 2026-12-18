@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: helm
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: helm
+    namespace: kube-system
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: traefik-installeren
+  namespace: kube-system
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: helm
+      restartPolicy: Never
+      containers:
+        - name: helm
+          image: alpine/helm:3.22.2
+          command: ["sh", "-c"]
+          args:
+            - |
+              helm repo add traefik https://traefik.github.io/charts &&
+              helm repo update &&
+              helm install traefik traefik/traefik --namespace traefik --create-namespace --wait

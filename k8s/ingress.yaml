@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: storingsmelder
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: storingen.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: storingsmelder
+                port:
+                  number: 80
